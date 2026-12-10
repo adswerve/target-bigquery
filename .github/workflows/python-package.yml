@@ -14,15 +14,8 @@
 
 name: Python package
 
-env:
-  GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
-  TARGET_CONFIG: ${{ secrets.TARGET_CONFIG }}
-  TARGET_CONFIG_CACHE: ${{ secrets.TARGET_CONFIG_CACHE }}
-  TARGET_CONFIG_CACHE_APPEND: ${{ secrets.TARGET_CONFIG_CACHE_APPEND }}
-  TARGET_CONFIG_CONTAINS_TARGET_TABLES_CONFIG: ${{ secrets.TARGET_CONFIG_CONTAINS_TARGET_TABLES_CONFIG }}
-  MALFORMED_TARGET_CONFIG: ${{ secrets.MALFORMED_TARGET_CONFIG }}
-  TARGET_CONFIG_MERGE_STATE_FALSE_FLAG: ${{ secrets.TARGET_CONFIG_MERGE_STATE_FALSE_FLAG }}
-  TARGET_CONFIG_INCREMENTAL: ${{ secrets.TARGET_CONFIG_INCREMENTAL }}
+permissions:
+  contents: read
 
 on:
   push:
@@ -40,9 +33,9 @@ jobs:
         python-version: [3.13]
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
@@ -50,6 +43,7 @@ jobs:
         python -m pip install --upgrade pip
         python -m pip install flake8 pytest
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        if [ -f dev-requirements.txt ]; then pip install -r dev-requirements.txt; fi
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
@@ -57,19 +51,33 @@ jobs:
         # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
     - name: Test with pytest
+      env:
+        GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
+        TARGET_CONFIG: ${{ secrets.TARGET_CONFIG }}
+        TARGET_CONFIG_CACHE: ${{ secrets.TARGET_CONFIG_CACHE }}
+        TARGET_CONFIG_CACHE_APPEND: ${{ secrets.TARGET_CONFIG_CACHE_APPEND }}
+        TARGET_CONFIG_CONTAINS_TARGET_TABLES_CONFIG: ${{ secrets.TARGET_CONFIG_CONTAINS_TARGET_TABLES_CONFIG }}
+        MALFORMED_TARGET_CONFIG: ${{ secrets.MALFORMED_TARGET_CONFIG }}
+        TARGET_CONFIG_MERGE_STATE_FALSE_FLAG: ${{ secrets.TARGET_CONFIG_MERGE_STATE_FALSE_FLAG }}
+        TARGET_CONFIG_INCREMENTAL: ${{ secrets.TARGET_CONFIG_INCREMENTAL }}
       run: |
-
         echo "$GOOGLE_APPLICATION_CREDENTIALS" > "sandbox/sa.json"
         echo "$TARGET_CONFIG" > "sandbox/target-config.json"
         echo "$TARGET_CONFIG_CACHE" > "sandbox/target_config_cache.json"
         echo "$TARGET_CONFIG_CACHE_APPEND" > "sandbox/target_config_cache_append.json"
         echo "$TARGET_CONFIG_CONTAINS_TARGET_TABLES_CONFIG" > "sandbox/target_config_contains_target_tables_config.json"
         echo "$MALFORMED_TARGET_CONFIG" > "sandbox/malformed_target_config.json"
-        echo "$TARGET_CONFIG_MERGE_STATE_FALSE_FLAG"  > "sandbox/target_config_merge_state_false_flag.json"
-        echo "$TARGET_CONFIG_INCREMENTAL"  > "sandbox/target_config_incremental.json"
+        echo "$TARGET_CONFIG_MERGE_STATE_FALSE_FLAG" > "sandbox/target_config_merge_state_false_flag.json"
+        echo "$TARGET_CONFIG_INCREMENTAL" > "sandbox/target_config_incremental.json"
 
-        pip install -r dev-requirements.txt
         pytest --verbose
-
-        shred --iterations=7 sandbox/*
-        rm --recursive --force sandbox
+    - name: Clean up sandbox credentials
+      if: always()
+      run: |
+        if [ -f sandbox/sa.json ]; then
+          shred --iterations=7 --remove sandbox/sa.json
+        fi
+        if [ -d sandbox ]; then
+          find sandbox -maxdepth 1 -type f -exec shred --iterations=7 --remove {} +
+          rm --recursive --force sandbox
+        fi

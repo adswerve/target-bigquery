@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 import copy
 from datetime import datetime
@@ -30,6 +31,14 @@ def _schema_field_default(self, obj):
     return _original_default(self, obj)
 
 json.JSONEncoder.default = _schema_field_default
+
+_SAFE_BQ_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,299}$")
+
+
+def _validate_bq_identifier(identifier, label="identifier"):
+    if not isinstance(identifier, str) or not _SAFE_BQ_IDENT_RE.fullmatch(identifier):
+        raise ValueError(f"Invalid BigQuery {label}: {identifier!r}")
+    return identifier
 
 
 class BaseProcessHandler(object):
@@ -195,16 +204,17 @@ class LoadJobProcessHandler(BaseProcessHandler):
             raise Exception(f"A record for stream {msg.stream} was encountered before a corresponding schema")
 
         schema = self.schemas[stream]
-        bq_schema = self.bq_schema_dicts[stream]
         nr = cleanup_record(schema, msg.record,
                             force_fields=self.table_configs.get(msg.stream, {}).get("force_fields", {}))
 
         try:
             nr = format_record_to_schema(nr, self.bq_schema_dicts[stream])
         except Exception as e:
-            extra = {"record": msg.record, "schema": schema, "bq_schema": bq_schema}
+            record_keys = sorted(msg.record.keys()) if isinstance(msg.record, dict) else []
             self.logger.critical(
-                f"Cannot format a record for stream {msg.stream} to its corresponding BigQuery schema. Details: {extra}")
+                f"Cannot format a record for stream {msg.stream} to its corresponding BigQuery schema. "
+                f"Record keys: {record_keys}. Error: {e}"
+            )
             raise e
 
         # schema validation may fail if data doesn't match schema in terms of data types
@@ -237,11 +247,31 @@ class LoadJobProcessHandler(BaseProcessHandler):
         self._do_temp_table_based_load(self.rows)
         yield self.STATE
 
-    def primary_key_condition(self, stream):
-        self.logger.info(f"Primary keys: {', '.join(self.key_properties[stream])}")
-        keys = [f"t.{k}=s.{k}" for k in self.key_properties[stream]]
-        if len(keys) < 1:
-            raise Exception(f"No primary keys specified from the tap and Incremental option selected")
+    def primary_key_condition(self, stream, column_names=None):
+        key_properties = self.key_properties.get(stream)
+        if not key_properties:
+            raise Exception("No primary keys specified from the tap and Incremental option selected")
+        if isinstance(key_properties, (str, bytes)):
+            raise ValueError(f"Invalid key_properties for stream {stream!r}: expected a list of column names")
+
+        if column_names is None:
+            column_names = [
+                x.name if hasattr(x, "name") else x["name"]
+                for x in self.bq_schemas.get(stream, [])
+            ]
+        valid_columns = set(column_names)
+
+        validated_keys = []
+        for k in key_properties:
+            _validate_bq_identifier(k, label="primary key column")
+            if k not in valid_columns:
+                raise ValueError(
+                    f"Primary key {k!r} for stream {stream!r} does not exist in BigQuery schema columns"
+                )
+            validated_keys.append(k)
+
+        self.logger.info(f"Primary keys: {', '.join(validated_keys)}")
+        keys = [f"t.`{k}` = s.`{k}`" for k in validated_keys]
         return " and ".join(keys)
 
     # TODO: test it with multiple ids (an array of ids, if there are multiple key_properties in JSON schema)
@@ -291,8 +321,13 @@ class LoadJobProcessHandler(BaseProcessHandler):
                     table_id = f"{self.project_id}.{self.dataset.dataset_id}.{self.tables[stream]}"
                     try:
                         self.client.get_table(table_id)
-                        #column_names = [x.name for x in self.bq_schemas[stream]]
-                        column_names = [x.name if hasattr(x, "name") else x["name"] for x in self.bq_schemas[stream]]
+                        column_names = [
+                            _validate_bq_identifier(
+                                x.name if hasattr(x, "name") else x["name"],
+                                label="column",
+                            )
+                            for x in self.bq_schemas[stream]
+                        ]
 
                         query = """MERGE `{table}` t
                             USING `{temp_table}` s
@@ -303,10 +338,12 @@ class LoadJobProcessHandler(BaseProcessHandler):
                                 INSERT ({new_cols}) VALUES ({cols})
                             """.format(table=table_id,
                                        temp_table=f"{self.project_id}.{self.dataset.dataset_id}.{tmp_table_name}",
-                                       primary_key_condition=self.primary_key_condition(stream),
-                                       set_values=', '.join(f'{c}=s.{c}' for c in column_names),
-                                       new_cols=', '.join(column_names),
-                                       cols=', '.join(f's.{c}' for c in column_names))
+                                       primary_key_condition=self.primary_key_condition(
+                                           stream, column_names=column_names
+                                       ),
+                                       set_values=', '.join(f'`{c}` = s.`{c}`' for c in column_names),
+                                       new_cols=', '.join(f'`{c}`' for c in column_names),
+                                       cols=', '.join(f's.`{c}`' for c in column_names))
 
                         job_config = QueryJobConfig()
                         query_job = self.client.query(query, job_config=job_config)

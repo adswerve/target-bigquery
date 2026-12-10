@@ -4,6 +4,13 @@ import singer
 
 from target_bigquery.processhandler import BaseProcessHandler
 
+try:
+    from simplejson import JSONDecodeError as _SimpleJSONDecodeError
+except ImportError:
+    _SimpleJSONDecodeError = json.decoder.JSONDecodeError
+
+_JSON_DECODE_ERRORS = (json.decoder.JSONDecodeError, _SimpleJSONDecodeError)
+
 logger = singer.get_logger()
 
 
@@ -45,8 +52,8 @@ def process(
         # parse JSON and extract SchemaMessage
         try:
             msg = singer.parse_message(line)
-        except json.decoder.JSONDecodeError:
-            logger.error("Unable to parse:\n{}".format(line))
+        except _JSON_DECODE_ERRORS as err:
+            logger.error("Unable to parse input line (length=%d): %s", len(line), err)
             raise
 
         # determine whether this line is state, record or schema and handle it accordingly
